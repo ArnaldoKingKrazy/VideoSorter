@@ -92,8 +92,8 @@ cat > "$APPDIR/usr/share/applications/io.github.arnaldo.VideoSorter.desktop" <<'
 [Desktop Entry]
 Type=Application
 Name=Video Sorter
-GenericName=Clasificador de vídeos
-Comment=Reproduce y clasifica vídeos en carpetas destino
+GenericName=Clasificador de vídeos e imágenes
+Comment=Visualiza y clasifica vídeos e imágenes en carpetas destino
 Exec=videosorter
 Icon=videosorter
 Terminal=false
@@ -107,10 +107,10 @@ cat > "$APPDIR/usr/share/metainfo/io.github.arnaldo.VideoSorter.appdata.xml" <<'
   <id>io.github.arnaldo.VideoSorter.desktop</id>
   <metadata_license>CC0-1.0</metadata_license>
   <name>Video Sorter</name>
-  <summary>Reproduce y clasifica vídeos en carpetas destino</summary>
+  <summary>Visualiza y clasifica vídeos e imágenes en carpetas destino</summary>
   <url type="homepage">https://github.com/AppImage/AppImageKit</url>
   <description>
-    <p>Selecciona una carpeta con vídeos, reprodúcelos con el reproductor integrado y muévelos a una o varias carpetas destino con botones o atajos de teclado.</p>
+    <p>Selecciona una carpeta con vídeos e imágenes, visualízalos con el carrusel integrado y muévelos a una o varias carpetas destino con botones o atajos de teclado.</p>
     <p>Incluye deshacer, envío a la papelera del sistema y progreso real de copia al mover entre discos.</p>
   </description>
   <developer id="io.github.arnaldo">

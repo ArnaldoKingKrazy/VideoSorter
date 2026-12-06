@@ -1,8 +1,8 @@
 # Video Sorter
 
-Clasificador de vídeos con carrusel y reproductor integrado. Cargas una carpeta
-de origen, ves los vídeos uno a uno y los mueves a una o varias carpetas destino.
-Incluye AppImage listo para usar.
+Clasificador de vídeos e imágenes con carrusel y visor/reproductor integrado.
+Cargas una carpeta de origen, ves los vídeos o imágenes uno a uno y los mueves
+a una o varias carpetas destino. Incluye AppImage listo para usar.
 
 ## Uso
 
@@ -11,7 +11,7 @@ Incluye AppImage listo para usar.
 ./VideoSorter-x86_64.AppImage ~/Vídeos   # abre directamente una carpeta
 ```
 
-- **Carpeta principal:** carpeta de donde se leen los vídeos.
+- **Carpeta principal:** carpeta de donde se leen los vídeos e imágenes.
 - **Carpetas destino:** botones a la derecha. Cada una muestra un atajo `[1]`–`[9]`.
 - **Arrastrar y soltar:** puedes soltar una carpeta sobre la ventana para usarla
   como origen.
@@ -21,10 +21,10 @@ Incluye AppImage listo para usar.
 
 | Atajo | Acción |
 | --- | --- |
-| `←` / `→` | Vídeo anterior / siguiente (circular) |
-| `Espacio` | Pausar / reproducir |
+| `←` / `→` | Archivo anterior / siguiente (circular) |
+| `Espacio` | Pausar / reproducir (vídeos e imágenes animadas) |
 | `1`–`9` | Mover a la carpeta destino correspondiente |
-| `Supr` | Enviar el vídeo actual a la papelera del sistema |
+| `Supr` | Enviar el archivo actual a la papelera del sistema |
 | `Ctrl+Z` | Deshacer el último movimiento |
 
 ### Papelera
@@ -58,10 +58,14 @@ Si la carpeta de origen ya no existe, se ignora sin impedir el arranque.
 
 ## Formatos
 
-`.mp4`, `.mkv`, `.webm`, `.avi`, `.mov`, `.m4v`, `.flv`, `.wmv`.
+- **Vídeos:** `.mp4`, `.mkv`, `.webm`, `.avi`, `.mov`, `.m4v`, `.flv`, `.wmv`.
+- **Imágenes:** `.jpg`, `.jpeg`, `.jfif`, `.png`, `.webp`, `.gif`, `.bmp`,
+  `.tiff`, `.tif`, `.avif`, `.heic`, `.heif`, `.jxl`, `.svg`.
 
-La reproducción depende de los códecs que soporte Qt 6 Multimedia (backend
-FFmpeg) en el sistema.
+La reproducción de vídeo depende de los códecs que soporte Qt 6 Multimedia
+(backend FFmpeg) en el sistema; los formatos adicionales de imagen (como
+`.webp`, `.tiff`, `.avif` o `.heic`) dependen de los plugins de Qt en el sistema
+(por ejemplo `qt6-imageformats`).
 
 ## Dependencias
 

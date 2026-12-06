@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Video Sorter Carousel.
 
-Clasificador de vídeos con vista previa: carga una carpeta de origen, reproduce
-los vídeos y muévelos a carpetas destino con botones o atajos de teclado.
+Clasificador de vídeos e imágenes con vista previa: carga una carpeta de origen,
+visualiza imágenes o reproduce vídeos y muévelos a carpetas destino con botones o
+atajos de teclado.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QImageReader, QKeySequence, QMovie, QPixmap, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
@@ -29,7 +30,9 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSlider,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -43,8 +46,29 @@ except ImportError:
 APP_NAME = "Video Sorter"
 APP_VERSION = "1.1.0"
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".flv", ".wmv"}
+IMAGE_EXTENSIONS = {
+    ".jpg",
+    ".jpeg",
+    ".jfif",
+    ".png",
+    ".webp",
+    ".gif",
+    ".bmp",
+    ".tiff",
+    ".tif",
+    ".avif",
+    ".heic",
+    ".heif",
+    ".jxl",
+    ".svg",
+}
+MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | IMAGE_EXTENSIONS
 CONFIG_PATH = Path.home() / ".config" / "video-sorter-carousel" / "config.json"
 TRANSFER_CHUNK = 1024 * 1024
+
+
+def _is_image_file(path: Path) -> bool:
+    return path.suffix.lower() in IMAGE_EXTENSIONS
 
 
 def _system_trash(path: Path) -> bool:
@@ -134,6 +158,104 @@ class FileTransferWorker(QThread):
             self.finished_transfer.emit(False, str(exc), self.target_file, self.src_file)
 
 
+class ImageViewerWidget(QLabel):
+    """Visor de imágenes con escalado proporcional y soporte para animaciones."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._source_pixmap: QPixmap | None = None
+        self._movie: QMovie | None = None
+
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.setStyleSheet("background-color: #111111; color: #cccccc; border-radius: 6px;")
+
+    def clear_media(self) -> None:
+        if self._movie is not None:
+            self._movie.stop()
+            try:
+                self._movie.frameChanged.disconnect(self._on_movie_frame)
+            except (RuntimeError, TypeError):
+                pass
+            self._movie.deleteLater()
+            self._movie = None
+        self._source_pixmap = None
+        self.clear()
+
+    def has_animation(self) -> bool:
+        return self._movie is not None
+
+    def is_animation_playing(self) -> bool:
+        return (
+            self._movie is not None
+            and self._movie.state() == QMovie.MovieState.Running
+        )
+
+    def toggle_animation(self) -> None:
+        if self._movie is None:
+            return
+        if self.is_animation_playing():
+            self._movie.setPaused(True)
+        elif self._movie.state() == QMovie.MovieState.Paused:
+            self._movie.setPaused(False)
+        else:
+            self._movie.start()
+
+    def load_image(self, path: Path, autoplay: bool = True) -> bool:
+        self.clear_media()
+
+        reader = QImageReader(str(path))
+        reader.setAutoTransform(True)
+
+        if reader.supportsAnimation() and reader.imageCount() > 1:
+            movie = QMovie(str(path), parent=self)
+            if movie.isValid():
+                self._movie = movie
+                movie.frameChanged.connect(self._on_movie_frame)
+                if autoplay:
+                    movie.start()
+                else:
+                    movie.jumpToFrame(0)
+                    self._render_pixmap(movie.currentPixmap())
+                return True
+            movie.deleteLater()
+
+        image = reader.read()
+        if image.isNull():
+            self.setText(f"No se pudo cargar la imagen:\n{path.name}")
+            return False
+
+        self._source_pixmap = QPixmap.fromImage(image)
+        self._render_pixmap(self._source_pixmap)
+        return True
+
+    def _on_movie_frame(self, _frame_number: int) -> None:
+        if self._movie is not None:
+            self._render_pixmap(self._movie.currentPixmap())
+
+    def _render_pixmap(self, pixmap: QPixmap) -> None:
+        if pixmap.isNull():
+            return
+        target_size = self.size()
+        if target_size.width() <= 0 or target_size.height() <= 0:
+            return
+        dpr = self.devicePixelRatioF()
+        scaled = pixmap.scaled(
+            target_size * dpr,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        scaled.setDevicePixelRatio(dpr)
+        self.setPixmap(scaled)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._movie is not None:
+            self._render_pixmap(self._movie.currentPixmap())
+        elif self._source_pixmap is not None:
+            self._render_pixmap(self._source_pixmap)
+
+
 class VideoCarouselApp(QMainWindow):
     def __init__(self, initial_folder: Path | None = None):
         super().__init__()
@@ -142,7 +264,7 @@ class VideoCarouselApp(QMainWindow):
         self.setAcceptDrops(True)
 
         self.source_dir: Path | None = None
-        self.videos: list[Path] = []
+        self.media_files: list[Path] = []
         self.current_index: int = -1
         self.dest_dirs: list[Path] = []
         self.dest_buttons: list[QPushButton] = []
@@ -186,13 +308,13 @@ class VideoCarouselApp(QMainWindow):
         root_layout.setSpacing(12)
         main_vbox.addLayout(root_layout, stretch=1)
 
-        # --- Panel Izquierdo: Carrusel de Video ---
+        # --- Panel Izquierdo: Carrusel de Vídeo e Imagen ---
         left_panel = QWidget()
         left_layout = QVBoxLayout(left_panel)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(8)
 
-        self.lbl_current_file = QLabel("Sin video cargado")
+        self.lbl_current_file = QLabel("Sin archivo cargado")
         self.lbl_current_file.setStyleSheet("font-weight: bold;")
         left_layout.addWidget(self.lbl_current_file)
 
@@ -201,17 +323,25 @@ class VideoCarouselApp(QMainWindow):
 
         self.btn_prev = QPushButton("<")
         self.btn_prev.setFixedWidth(44)
-        self.btn_prev.clicked.connect(self.prev_video)
+        self.btn_prev.clicked.connect(self.prev_media)
         viewer_row.addWidget(self.btn_prev)
+
+        self.viewer_stack = QStackedWidget()
+        self.viewer_stack.setMinimumSize(640, 420)
+        self.viewer_stack.setStyleSheet("background-color: #111111; border-radius: 6px;")
 
         self.video_widget = QVideoWidget()
         self.video_widget.setStyleSheet("background-color: #111111; border-radius: 6px;")
-        self.video_widget.setMinimumSize(640, 420)
-        viewer_row.addWidget(self.video_widget, stretch=1)
+        self.viewer_stack.addWidget(self.video_widget)
+
+        self.image_viewer = ImageViewerWidget()
+        self.viewer_stack.addWidget(self.image_viewer)
+
+        viewer_row.addWidget(self.viewer_stack, stretch=1)
 
         self.btn_next = QPushButton(">")
         self.btn_next.setFixedWidth(44)
-        self.btn_next.clicked.connect(self.next_video)
+        self.btn_next.clicked.connect(self.next_media)
         viewer_row.addWidget(self.btn_next)
 
         left_layout.addLayout(viewer_row, stretch=1)
@@ -260,12 +390,12 @@ class VideoCarouselApp(QMainWindow):
         self.lbl_source.setWordWrap(True)
         right_layout.addWidget(self.lbl_source)
 
-        self.lbl_counter = QLabel("Videos: 0 / 0")
+        self.lbl_counter = QLabel("Archivos: 0 / 0")
         right_layout.addWidget(self.lbl_counter)
 
-        self.video_list = QListWidget()
-        self.video_list.currentRowChanged.connect(self._on_list_row_selected)
-        right_layout.addWidget(self.video_list, stretch=1)
+        self.media_list = QListWidget()
+        self.media_list.currentRowChanged.connect(self._on_list_row_selected)
+        right_layout.addWidget(self.media_list, stretch=1)
 
         self.btn_add_dest = QPushButton("+ Agregar carpeta destino")
         self.btn_add_dest.clicked.connect(self.add_dest_folder)
@@ -317,8 +447,8 @@ class VideoCarouselApp(QMainWindow):
             self.slider_pos.setValue(int(ratio * 1000))
 
     def _bind_shortcuts(self):
-        QShortcut(QKeySequence(Qt.Key.Key_Left), self, activated=self.prev_video)
-        QShortcut(QKeySequence(Qt.Key.Key_Right), self, activated=self.next_video)
+        QShortcut(QKeySequence(Qt.Key.Key_Left), self, activated=self.prev_media)
+        QShortcut(QKeySequence(Qt.Key.Key_Right), self, activated=self.next_media)
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, activated=self.toggle_pause)
         QShortcut(QKeySequence(Qt.Key.Key_Delete), self, activated=self.send_current_to_trash)
         QShortcut(QKeySequence("Ctrl+Z"), self, activated=self.undo_last_move)
@@ -329,7 +459,7 @@ class VideoCarouselApp(QMainWindow):
 
     def _trigger_dest_index(self, idx: int):
         if 0 <= idx < len(self.dest_dirs):
-            self.move_current_video_to(self.dest_dirs[idx])
+            self.move_current_media_to(self.dest_dirs[idx])
 
     def _load_config(self):
         if not CONFIG_PATH.exists():
@@ -370,7 +500,9 @@ class VideoCarouselApp(QMainWindow):
             print(f"No se pudo guardar la configuración: {exc}", file=sys.stderr)
 
     def select_source_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, "Seleccionar carpeta con videos")
+        folder = QFileDialog.getExistingDirectory(
+            self, "Seleccionar carpeta con vídeos o imágenes"
+        )
         if folder:
             self.open_source_folder(Path(folder), save=True)
 
@@ -391,27 +523,27 @@ class VideoCarouselApp(QMainWindow):
         self.source_dir = folder
         self.lbl_source.setText(f"Origen: {folder}")
         try:
-            self.videos = sorted(
+            self.media_files = sorted(
                 (
                     f
                     for f in folder.iterdir()
-                    if f.is_file() and f.suffix.lower() in VIDEO_EXTENSIONS
+                    if f.is_file() and f.suffix.lower() in MEDIA_EXTENSIONS
                 ),
                 key=lambda p: p.name.lower(),
             )
         except OSError as exc:
-            self.videos = []
+            self.media_files = []
             QMessageBox.critical(
                 self, "Error al leer la carpeta", f"No se pudo leer {folder}:\n{exc}"
             )
 
-        self.video_list.blockSignals(True)
-        self.video_list.clear()
-        for video in self.videos:
-            self.video_list.addItem(video.name)
-        self.video_list.blockSignals(False)
+        self.media_list.blockSignals(True)
+        self.media_list.clear()
+        for media in self.media_files:
+            self.media_list.addItem(media.name)
+        self.media_list.blockSignals(False)
 
-        self.current_index = 0 if self.videos else -1
+        self.current_index = 0 if self.media_files else -1
         # Al cargar una carpeta no se reproduce automáticamente el primer vídeo.
         self._refresh_view(autoplay=False)
 
@@ -430,6 +562,18 @@ class VideoCarouselApp(QMainWindow):
             self._rebuild_dest_buttons()
             self._save_config()
 
+    def _stop_active_media(self):
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.image_viewer.clear_media()
+
+    def _set_playback_controls(self, is_video: bool, is_animated_image: bool = False):
+        self.slider_pos.setEnabled(is_video)
+        self.slider_volume.setEnabled(is_video)
+        self.btn_play_pause.setEnabled(is_video or is_animated_image)
+        if not is_video:
+            self.slider_pos.setValue(0)
+
     def reset_folders(self):
         reply = QMessageBox.question(
             self,
@@ -441,8 +585,9 @@ class VideoCarouselApp(QMainWindow):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
-        self.player.stop()
-        self.player.setSource(QUrl())
+        self._stop_active_media()
+        self.viewer_stack.setCurrentWidget(self.video_widget)
+        self._set_playback_controls(is_video=False)
 
         self.dest_dirs.clear()
         self._rebuild_dest_buttons()
@@ -450,13 +595,12 @@ class VideoCarouselApp(QMainWindow):
         self.btn_undo.setEnabled(False)
 
         self.source_dir = None
-        self.videos.clear()
+        self.media_files.clear()
         self.current_index = -1
-        self.video_list.clear()
+        self.media_list.clear()
         self.lbl_source.setText("Origen: Ninguna")
-        self.lbl_counter.setText("Videos: 0 / 0")
-        self.lbl_current_file.setText("Sin video cargado")
-        self.slider_pos.setValue(0)
+        self.lbl_counter.setText("Archivos: 0 / 0")
+        self.lbl_current_file.setText("Sin archivo cargado")
         self.progress_copy.setValue(0)
         self.lbl_copy_status.setText("Listo")
 
@@ -478,51 +622,69 @@ class VideoCarouselApp(QMainWindow):
             btn = QPushButton(f"{shortcut_hint}{folder.name}")
             btn.setToolTip(str(folder))
             btn.clicked.connect(
-                lambda _checked=False, dest=folder: self.move_current_video_to(dest)
+                lambda _checked=False, dest=folder: self.move_current_media_to(dest)
             )
             self.dest_buttons_container.addWidget(btn)
             self.dest_buttons.append(btn)
 
     def _refresh_view(self, autoplay: bool = True):
-        total = len(self.videos)
+        total = len(self.media_files)
         if total == 0 or self.current_index < 0:
-            self.lbl_counter.setText("Videos: 0 / 0")
-            self.lbl_current_file.setText("No hay videos en la carpeta origen")
-            self.player.stop()
-            self.slider_pos.setValue(0)
+            self.lbl_counter.setText("Archivos: 0 / 0")
+            self.lbl_current_file.setText("No hay vídeos ni imágenes en la carpeta origen")
+            self._stop_active_media()
+            self.viewer_stack.setCurrentWidget(self.video_widget)
+            self._set_playback_controls(is_video=False)
             return
 
         self.current_index = max(0, min(self.current_index, total - 1))
-        current_file = self.videos[self.current_index]
+        current_file = self.media_files[self.current_index]
 
-        self.lbl_counter.setText(f"Videos: {self.current_index + 1} / {total}")
+        self.lbl_counter.setText(f"Archivos: {self.current_index + 1} / {total}")
         self.lbl_current_file.setText(current_file.name)
 
-        self.video_list.blockSignals(True)
-        self.video_list.setCurrentRow(self.current_index)
-        self.video_list.blockSignals(False)
+        self.media_list.blockSignals(True)
+        self.media_list.setCurrentRow(self.current_index)
+        self.media_list.blockSignals(False)
 
+        if _is_image_file(current_file):
+            self.player.stop()
+            self.player.setSource(QUrl())
+            self.viewer_stack.setCurrentWidget(self.image_viewer)
+            self.image_viewer.load_image(current_file, autoplay=autoplay)
+            self._set_playback_controls(
+                is_video=False, is_animated_image=self.image_viewer.has_animation()
+            )
+            return
+
+        self.image_viewer.clear_media()
+        self.viewer_stack.setCurrentWidget(self.video_widget)
+        self._set_playback_controls(is_video=True)
         self.player.setSource(QUrl.fromLocalFile(str(current_file)))
         if autoplay:
             self.player.play()
 
     def _on_list_row_selected(self, row: int):
-        if 0 <= row < len(self.videos):
+        if 0 <= row < len(self.media_files):
             self.current_index = row
             self._refresh_view()
 
-    def prev_video(self):
-        if self.videos:
-            self.current_index = (self.current_index - 1) % len(self.videos)
+    def prev_media(self):
+        if self.media_files:
+            self.current_index = (self.current_index - 1) % len(self.media_files)
             self._refresh_view()
 
-    def next_video(self):
-        if self.videos:
-            self.current_index = (self.current_index + 1) % len(self.videos)
+    def next_media(self):
+        if self.media_files:
+            self.current_index = (self.current_index + 1) % len(self.media_files)
             self._refresh_view()
 
     def toggle_pause(self):
-        if not self.videos:
+        if not self.media_files or self.current_index < 0:
+            return
+        current_file = self.media_files[self.current_index]
+        if _is_image_file(current_file):
+            self.image_viewer.toggle_animation()
             return
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
@@ -530,6 +692,10 @@ class VideoCarouselApp(QMainWindow):
             self.player.play()
 
     def _seek_slider(self, value: int):
+        if not self.media_files or self.current_index < 0:
+            return
+        if _is_image_file(self.media_files[self.current_index]):
+            return
         duration_ms = self.player.duration()
         if duration_ms > 0:
             self.player.setPosition(int((value / 1000.0) * duration_ms))
@@ -548,20 +714,21 @@ class VideoCarouselApp(QMainWindow):
             counter += 1
 
     def _advance_immediately_from_index(self, idx: int):
-        if 0 <= idx < len(self.videos):
-            self.videos.pop(idx)
-            self.video_list.takeItem(idx)
-            if not self.videos:
+        if 0 <= idx < len(self.media_files):
+            self.media_files.pop(idx)
+            self.media_list.takeItem(idx)
+            if not self.media_files:
                 self.current_index = -1
             elif idx < self.current_index:
                 self.current_index = max(0, self.current_index - 1)
             else:
-                self.current_index = max(0, min(self.current_index, len(self.videos) - 1))
+                self.current_index = max(
+                    0, min(self.current_index, len(self.media_files) - 1)
+                )
             self._refresh_view()
 
     def _start_transfer_worker(self, src_file: Path, target_file: Path):
-        self.player.stop()
-        self.player.setSource(QUrl())
+        self._stop_active_media()
 
         removed_idx = self.current_index
         self._advance_immediately_from_index(removed_idx)
@@ -611,8 +778,8 @@ class VideoCarouselApp(QMainWindow):
             if src_file.exists() and self.source_dir and src_file.parent == self.source_dir:
                 self._load_source_folder(self.source_dir)
 
-    def move_current_video_to(self, dest_folder: Path):
-        if not self.videos or self.current_index < 0:
+    def move_current_media_to(self, dest_folder: Path):
+        if not self.media_files or self.current_index < 0:
             return
         if not dest_folder.exists() or not dest_folder.is_dir():
             QMessageBox.warning(self, "Destino no existe", f"No existe: {dest_folder}")
@@ -623,17 +790,16 @@ class VideoCarouselApp(QMainWindow):
             )
             return
 
-        src_file = self.videos[self.current_index]
+        src_file = self.media_files[self.current_index]
         target_file = self._unique_destination(dest_folder, src_file.name)
         self._start_transfer_worker(src_file, target_file)
 
     def send_current_to_trash(self):
-        if not self.videos or self.current_index < 0:
+        if not self.media_files or self.current_index < 0:
             return
 
-        src_file = self.videos[self.current_index]
-        self.player.stop()
-        self.player.setSource(QUrl())
+        src_file = self.media_files[self.current_index]
+        self._stop_active_media()
 
         if _system_trash(src_file):
             self.lbl_copy_status.setText(f"A papelera: {src_file.name}")
@@ -641,7 +807,7 @@ class VideoCarouselApp(QMainWindow):
             self._advance_immediately_from_index(self.current_index)
             return
 
-        # Último recurso: mover a una carpeta "Papelera" junto al vídeo.
+        # Último recurso: mover a una carpeta "Papelera" junto al archivo.
         try:
             trash_folder = src_file.parent / "Papelera"
             trash_folder.mkdir(exist_ok=True)
@@ -669,8 +835,7 @@ class VideoCarouselApp(QMainWindow):
             )
             return
 
-        self.player.stop()
-        self.player.setSource(QUrl())
+        self._stop_active_media()
         restore_target = self._unique_destination(original_path.parent, original_path.name)
         try:
             shutil.move(str(moved_file), str(restore_target))
@@ -683,8 +848,8 @@ class VideoCarouselApp(QMainWindow):
 
         if self.source_dir and restore_target.parent == self.source_dir:
             self._load_source_folder(self.source_dir)
-            if restore_target in self.videos:
-                self.current_index = self.videos.index(restore_target)
+            if restore_target in self.media_files:
+                self.current_index = self.media_files.index(restore_target)
                 self._refresh_view()
 
     def dragEnterEvent(self, event):
@@ -708,7 +873,7 @@ class VideoCarouselApp(QMainWindow):
 
     def closeEvent(self, event):
         self._closing = True
-        self.player.stop()
+        self._stop_active_media()
         for worker in list(self.active_workers):
             worker.cancel()
         for worker in list(self.active_workers):
@@ -720,9 +885,11 @@ class VideoCarouselApp(QMainWindow):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="video-sorter",
-        description="Clasifica vídeos con vista previa y carpetas destino.",
+        description="Clasifica vídeos e imágenes con vista previa y carpetas destino.",
     )
-    parser.add_argument("folder", nargs="?", help="Carpeta inicial con los vídeos")
+    parser.add_argument(
+        "folder", nargs="?", help="Carpeta inicial con los vídeos o imágenes"
+    )
     parser.add_argument(
         "--version", action="version", version=f"{APP_NAME} {APP_VERSION}"
     )
