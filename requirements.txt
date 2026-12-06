@@ -1,0 +1,30 @@
+# Dependencias de Video Sorter
+
+## Para ejecutar desde el código
+
+- Python 3.10 o superior
+- PySide6 (incluye Qt 6 Multimedia y sus plugins del sistema)
+- `send2trash` (opcional; si no está, se usa `gio trash` y, como último recurso,
+  una carpeta `Papelera` junto al vídeo)
+
+En Arch/Manjaro:
+
+```bash
+sudo pacman -S python-pyside6 qt6-multimedia python-send2trash
+```
+
+## Para compilar el AppImage
+
+- PySide6 y shiboken6 (se copian dentro del AppImage)
+- Pillow (solo para generar el icono)
+- `appimagetool` (el script lo reutiliza o lo descarga)
+
+```bash
+cd build
+chmod +x build.sh
+./build.sh
+```
+
+El AppImage usa el Python y las bibliotecas Qt 6 del sistema, igual que
+MusicTagger usa GTK 3 del sistema. Por eso necesita que el equipo tenga Qt 6
+instalado (`qt6-base`, `qt6-multimedia` y los plugins multimedia de Qt).
